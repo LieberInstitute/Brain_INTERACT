@@ -360,10 +360,8 @@ def run_motif_distributed(args: typing.Optional[argparse.Namespace] = None) -> N
            args.node_rank, args.master_addr, args.master_port)
 
 if __name__ == '__main__':
-    #run_motif_distributed()
+    run_train_distributed()
     #run_predict_distributed()
-    #run_train_distributed()
     #run_predict()
     #run_train()
-    #run_eval()
-    run_motif()
+    #run_motif()

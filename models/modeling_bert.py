@@ -25,6 +25,7 @@ from models.modeling_utils import ValuePredictionHead
 from models.modeling_utils import MultiValuePredictionHead
 from models.modeling_utils import SequenceClassificationHead
 from models.modeling_utils import SimpleMLP
+from models.modeling_utils import SNPPredictionHead
 import numpy as np
 import torch.nn.functional as F
 from registry import registry
@@ -386,6 +387,27 @@ class ProteinBertAbstractModel(ProteinModel):
             module.bias.data.zero_()
 
 
+"""CNN model used to learn motifs from DNA methylation"""
+class Methyl_CNN(nn.Module):
+    def __init__(self):
+        super(Methyl_CNN,self).__init__()
+        self.num_kernel = 128
+        self.conv = nn.Conv1d(2, self.num_kernel, 11, padding=5)
+        self.batch = nn.BatchNorm1d(self.num_kernel)
+        self.layer_batch = nn.LayerNorm((self.num_kernel, 500))
+        self.dropout = nn.Dropout(p=0.2)
+        self.maxpool = nn.MaxPool1d(500, 500)
+
+    def forward(self,sequence):
+        sequence = torch.transpose(sequence,1,2)
+        sequence = F.relu(self.conv(sequence))
+        sequence = self.layer_batch(sequence)
+        feature = self.maxpool(sequence)
+        feature = feature.view(-1, self.num_kernel)
+        feature = self.dropout(feature)
+        return feature
+
+
 """CNN model used to learn motifs from DNA sequences"""
 class DNA_CNN(nn.Module):
     def __init__(self):
@@ -425,6 +447,94 @@ class DNA_CNN(nn.Module):
         feature = feature.view(-1,self.num_kernel)
         feature = self.dropout(feature)       
  
+        sequence = self.pool(sequence)
+        sequence = self.batch(sequence)
+        sequence = self.dropout(sequence)
+        return sequence, feature, motif
+
+
+class CG_CNN(nn.Module):
+    def __init__(self):
+        super(CG_CNN,self).__init__()
+        self.num_kernel = 768
+        self.one_hot_embedding = nn.Embedding(5, 4, padding_idx=0)
+        self.one_hot_embedding.weight.data = torch.from_numpy(np.array([[0.,0.,0.,0.],
+                                                                        [1.,0.,0.,0.],
+                                                                        [0.,1.,0.,0.],
+                                                                        [0.,0.,1.,0.],
+                                                                        [0.,0.,0.,1.]])).type(torch.FloatTensor)
+        self.one_hot_embedding.weight.requires_grad = False
+        self.conv1 = nn.Conv1d(4, self.num_kernel, 11, padding=5)
+        self.conv2 = nn.Conv1d(self.num_kernel, self.num_kernel, 11, padding=5)
+        self.conv3 = nn.Conv1d(self.num_kernel, self.num_kernel, 11, padding=5)
+        self.batch = nn.BatchNorm1d(self.num_kernel)
+        self.layer_batch1 = nn.LayerNorm((self.num_kernel, 2000))
+        self.layer_batch2 = nn.LayerNorm((self.num_kernel, 2000))
+        self.layer_batch3 = nn.LayerNorm((self.num_kernel, 2000))
+        self.dropout = nn.Dropout(p=0.2)
+        self.pool = nn.MaxPool1d(20, 20)
+        self.maxpool = nn.MaxPool1d(2000, 2000)
+        self.motif_pool = nn.MaxPool1d(2000, 2000)
+
+    def forward(self,sequence):
+        sequence = self.one_hot_embedding(sequence)
+        sequence = torch.transpose(sequence, 1, 2)
+        sequence = F.relu(self.conv1(sequence))
+        motif = sequence.clone()
+        sequence = self.layer_batch1(sequence)
+        sequence = F.relu(self.conv2(sequence))
+        sequence = self.layer_batch2(sequence)
+        sequence = F.relu(self.conv3(sequence))
+        sequence = self.layer_batch3(sequence)
+
+        feature = self.maxpool(sequence)
+        feature = feature.view(-1,self.num_kernel)
+        feature = self.dropout(feature)
+
+        sequence = self.pool(sequence)
+        sequence = self.batch(sequence)
+        sequence = self.dropout(sequence)
+        return sequence, feature, motif
+
+
+class CH_CNN(nn.Module):
+    def __init__(self):
+        super(CH_CNN,self).__init__()
+        self.num_kernel = 512
+        self.one_hot_embedding = nn.Embedding(5, 4, padding_idx=0)
+        self.one_hot_embedding.weight.data = torch.from_numpy(np.array([[0.,0.,0.,0.],
+                                                                        [1.,0.,0.,0.],
+                                                                        [0.,1.,0.,0.],
+                                                                        [0.,0.,1.,0.],
+                                                                        [0.,0.,0.,1.]])).type(torch.FloatTensor)
+        self.one_hot_embedding.weight.requires_grad = False
+        self.conv1 = nn.Conv1d(4, self.num_kernel, 11, padding=5)
+        self.conv2 = nn.Conv1d(self.num_kernel, self.num_kernel, 11, padding=5)
+        self.conv3 = nn.Conv1d(self.num_kernel, self.num_kernel, 11, padding=5)
+        self.batch = nn.BatchNorm1d(self.num_kernel)
+        self.layer_batch1 = nn.LayerNorm((self.num_kernel, 2000))
+        self.layer_batch2 = nn.LayerNorm((self.num_kernel, 2000))
+        self.layer_batch3 = nn.LayerNorm((self.num_kernel, 2000))
+        self.dropout = nn.Dropout(p=0.2)
+        self.pool = nn.MaxPool1d(20, 20)
+        self.maxpool = nn.MaxPool1d(2000, 2000)
+        self.motif_pool = nn.MaxPool1d(2000, 2000)
+
+    def forward(self,sequence):
+        sequence = self.one_hot_embedding(sequence)
+        sequence = torch.transpose(sequence, 1, 2)
+        sequence = F.relu(self.conv1(sequence))
+        motif = sequence.clone()
+        sequence = self.layer_batch1(sequence)
+        sequence = F.relu(self.conv2(sequence))
+        sequence = self.layer_batch2(sequence)
+        sequence = F.relu(self.conv3(sequence))
+        sequence = self.layer_batch3(sequence)
+
+        feature = self.maxpool(sequence)
+        feature = feature.view(-1,self.num_kernel)
+        feature = self.dropout(feature)
+
         sequence = self.pool(sequence)
         sequence = self.batch(sequence)
         sequence = self.dropout(sequence)
@@ -493,86 +603,26 @@ class ProteinBertModel(ProteinBertAbstractModel):
         return outputs  # sequence_output, pooled_output, (hidden_states), (attentions)
 
 
-@registry.register_task_model('masked_language_modeling', 'transformer')
-class ProteinBertForMaskedLM(ProteinBertAbstractModel):
-
-    def __init__(self, config):
-        super().__init__(config)
-
-        self.bert = ProteinBertModel(config)
-        self.mlm = MLMHead(
-            config.hidden_size, config.vocab_size, config.hidden_act, config.layer_norm_eps,
-            ignore_index=-1)
-
-        self.init_weights()
-        self.tie_weights()
-
-    def tie_weights(self):
-        """ Make sure we are sharing the input and output embeddings.
-            Export to TorchScript can't handle parameter sharing so we are cloning them instead.
-        """
-        self._tie_or_clone_weights(self.mlm.decoder,
-                                   self.bert.embeddings.word_embeddings)
-
-    def forward(self,
-                input_ids,
-                input_mask=None,
-                targets=None):
-
-        outputs = self.bert(input_ids, input_mask=input_mask)
-        sequence_output, pooled_output = outputs[:2]
-        # add hidden states and attention if they are here
-        outputs = self.mlm(sequence_output, targets) + outputs[2:]
-        # (loss), prediction_scores, (hidden_states), (attentions)
-        return outputs
-
-
-"""create and pretrain INTERACT models by methylation data of CpGs from neuron or glia cell types"""
-@registry.register_task_model('wgbs_methylation_regression', 'transformer')
-class ProteinBertForMaskedLM(ProteinBertAbstractModel):
-
-    def __init__(self, config):
-        super().__init__(config)
-
-        self.bert = ProteinBertModel(config)
-        self.cnn = DNA_CNN()
-        self.mlm = MLMHead(
-            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
-            ignore_index=-1)
-
-        self.init_weights()
-
-    def forward(self,DNA_data,
-                input_mask=None,
-                targets=None):
-
-        DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
-        
-        DNA_output = torch.transpose(DNA_output,1,2)
-        input_mask = torch.from_numpy(np.ones((DNA_output.size()[0],DNA_output.size()[1]))).cuda()
-        outputs = self.bert(DNA_output, input_mask=input_mask)
-        sequence_output, pooled_output = outputs[:2]
-        
-        # add hidden states and attention if they are here
-        outputs = self.mlm(pooled_output, feature=DNA_feature, targets=targets)
-        # (loss), prediction_scores, (hidden_states), (attentions)
-        return outputs
-
-
 """
 predict methylation level for CpGs by DNA sequences with reference allel or DNA sequences with variant allel
 mQTLs are defined by the absolute differences between methylation levels of 
 reference sequences and variation sequences
 """
-@registry.register_task_model('array_mQTL_regression', 'transformer')
+@registry.register_task_model('CG_mQTL_prediction', 'transformer')
 class ProteinBertForMaskedLM(ProteinBertAbstractModel):
 
     def __init__(self, config):
         super().__init__(config)
 
         self.bert = ProteinBertModel(config)
-        self.cnn = DNA_CNN()
+        """
+        self.cnn = DNA_CNN() 
         self.mlm = ValuePredictionHead(
+            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
+            ignore_index=-1)
+        """
+        self.cnn = CG_CNN()
+        self.mlm = MultiValuePredictionHead(
             config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
             ignore_index=-1)
 
@@ -587,23 +637,108 @@ class ProteinBertForMaskedLM(ProteinBertAbstractModel):
         input_mask = torch.from_numpy(np.ones((DNA_output.size()[0], DNA_output.size()[1]))).cuda()
         outputs = self.bert(DNA_output, input_mask=input_mask)
         sequence_output, pooled_output = outputs[:2]
-        #pooled_ouptut = torch.max(sequence_output, 1)
         
         # add hidden states and attention if they are here
         outputs = self.mlm(pooled_output, feature=DNA_feature, targets=targets)
         return outputs
 
 
-"""create and finetune INTERACT models by methylation data from the 13 cell types"""
-@registry.register_task_model('array_methylation_regression', 'transformer')
+@registry.register_task_model('Denovo_CG_prediction', 'transformer')
 class ProteinBertForMaskedLM(ProteinBertAbstractModel):
 
     def __init__(self, config):
         super().__init__(config)
 
         self.bert = ProteinBertModel(config)
-        self.cnn = DNA_CNN()
-        self.mlm = ValuePredictionHead(
+        self.cnn = CG_CNN()
+        self.mlm = MultiValuePredictionHead(
+            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
+            ignore_index=-1)
+
+        self.init_weights()
+
+    def forward(self,DNA_data,
+                input_mask=None,
+                targets=None):
+        DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
+
+        DNA_output = torch.transpose(DNA_output,1,2)
+        input_mask = torch.from_numpy(np.ones((DNA_output.size()[0], DNA_output.size()[1]))).cuda()
+        outputs = self.bert(DNA_output, input_mask=input_mask)
+        sequence_output, pooled_output = outputs[:2]
+
+        # add hidden states and attention if they are here
+        outputs = self.mlm(pooled_output, feature=DNA_feature, targets=targets)
+        return outputs
+
+
+@registry.register_task_model('CH_mQTL_prediction', 'transformer')
+class ProteinBertForMaskedLM(ProteinBertAbstractModel):
+
+    def __init__(self, config):
+        super().__init__(config)
+
+        self.bert = ProteinBertModel(config)
+        self.cnn = CH_CNN()
+        self.mlm = MultiValuePredictionHead(
+            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
+            ignore_index=-1)
+
+        self.init_weights()
+
+    def forward(self,DNA_data,
+                input_mask=None,
+                targets=None):
+        DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
+
+        DNA_output = torch.transpose(DNA_output,1,2)
+        input_mask = torch.from_numpy(np.ones((DNA_output.size()[0], DNA_output.size()[1]))).cuda()
+        outputs = self.bert(DNA_output, input_mask=input_mask)
+        sequence_output, pooled_output = outputs[:2]
+
+        # add hidden states and attention if they are here
+        outputs = self.mlm(pooled_output, feature=DNA_feature, targets=targets)
+        return outputs
+
+
+@registry.register_task_model('Denovo_CH_prediction', 'transformer')
+class ProteinBertForMaskedLM(ProteinBertAbstractModel):
+
+    def __init__(self, config):
+        super().__init__(config)
+
+        self.bert = ProteinBertModel(config)
+        self.cnn = CH_CNN()
+        self.mlm = MultiValuePredictionHead(
+            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
+            ignore_index=-1)
+
+        self.init_weights()
+
+    def forward(self,DNA_data,
+                input_mask=None,
+                targets=None):
+        DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
+
+        DNA_output = torch.transpose(DNA_output,1,2)
+        input_mask = torch.from_numpy(np.ones((DNA_output.size()[0], DNA_output.size()[1]))).cuda()
+        outputs = self.bert(DNA_output, input_mask=input_mask)
+        sequence_output, pooled_output = outputs[:2]
+
+        # add hidden states and attention if they are here
+        outputs = self.mlm(pooled_output, feature=DNA_feature, targets=targets)
+        return outputs
+
+
+@registry.register_task_model('multask_methylation_regression', 'transformer')
+class ProteinBertForMaskedLM(ProteinBertAbstractModel):
+
+    def __init__(self, config):
+        super().__init__(config)
+
+        self.bert = ProteinBertModel(config)
+        self.cnn = CG_CNN()
+        self.mlm = MultiValuePredictionHead(
             config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
             ignore_index=-1)
 
@@ -617,99 +752,106 @@ class ProteinBertForMaskedLM(ProteinBertAbstractModel):
         input_mask = torch.from_numpy(np.ones((DNA_output.size()[0],DNA_output.size()[1]))).cuda()
         outputs = self.bert(DNA_output, input_mask=input_mask)
         sequence_output, pooled_output = outputs[:2]
-        #pooled_ouptut = torch.max(sequence_output, 1)
 
         # add hidden states and attention if they are here
         outputs = self.mlm(pooled_output, feature=DNA_feature, targets=targets) + outputs[2:]
         return outputs
 
 
-"""predict methylation for CpGs for each cell type by its finetuned INTERACT model"""
-@registry.register_task_model('array_methylation_prediction', 'transformer')
+@registry.register_task_model('multask_methylation_prediction', 'transformer')
 class ProteinBertForMaskedLM(ProteinBertAbstractModel):
 
     def __init__(self, config):
         super().__init__(config)
 
         self.bert = ProteinBertModel(config)
-        self.cnn = DNA_CNN()
-        self.mlm = ValuePredictionHead(
+        self.cnn = CG_CNN()
+        self.mlm = MultiValuePredictionHead(
             config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
             ignore_index=-1)
 
         self.init_weights()
 
     def forward(self,DNA_data,
-                input_mask=None):
+                input_mask=None,
+                targets=None):
         DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
         DNA_output = torch.transpose(DNA_output,1,2)
         input_mask = torch.from_numpy(np.ones((DNA_output.size()[0],DNA_output.size()[1]))).cuda()
         outputs = self.bert(DNA_output, input_mask=input_mask)
         sequence_output, pooled_output = outputs[:2]
-        #pooled_ouptut = torch.max(sequence_output, 1)
 
         # add hidden states and attention if they are here
-        outputs = self.mlm(pooled_output, feature=DNA_feature) + outputs[2:]
+        outputs = self.mlm(pooled_output, feature=DNA_feature, targets=targets) + outputs[2:]
         return outputs
 
 
-"""create and train CNN models by methylation data from the 13 cell types"""
-@registry.register_task_model('cnn_methylation_regression', 'transformer')
-class ProteinBertForMaskedLM(ProteinBertAbstractModel):
-
-    def __init__(self, config):
-        super().__init__(config)
-
-        self.cnn = DNA_CNN()
-        self.mlm = ValuePredictionHead(
-            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
-            ignore_index=-1)
-
-        self.init_weights()
-
-    def forward(self,DNA_data,
-                input_mask=None,
-                targets=None):
-        DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
-
-        # add hidden states and attention if they are here
-        outputs = self.mlm(DNA_feature, targets=targets)
-        return outputs
-
-
-"""predict methylation for CpGs for each cell type by its trained CNN model"""
-@registry.register_task_model('cnn_methylation_prediction', 'transformer')
-class ProteinBertForMaskedLM(ProteinBertAbstractModel):
-
-    def __init__(self, config):
-        super().__init__(config)
-
-        self.cnn = DNA_CNN()
-        self.mlm = ValuePredictionHead(
-            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
-            ignore_index=-1)
-
-        self.init_weights()
-
-    def forward(self,DNA_data,
-                input_mask=None):
-        DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
-        
-        # add hidden states and attention if they are here
-        outputs = self.mlm(DNA_feature)
-        return outputs
-
-
-"""output DNA motifs learned by the first CNN layer in the finetuned INTERACT model from each cell type """
-@registry.register_task_model('DNA_motif_discovery', 'transformer')
+@registry.register_task_model('multask_CH_regression', 'transformer')
 class ProteinBertForMaskedLM(ProteinBertAbstractModel):
 
     def __init__(self, config):
         super().__init__(config)
 
         self.bert = ProteinBertModel(config)
-        self.cnn = DNA_CNN()
-        self.mlm = ValuePredictionHead(
+        self.cnn = CH_CNN()
+        self.mlm = MultiValuePredictionHead(
+            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
+            ignore_index=-1)
+
+        self.init_weights()
+
+    def forward(self,DNA_data,
+                input_mask=None,
+                targets=None):
+        DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
+        DNA_output = torch.transpose(DNA_output,1,2)
+        input_mask = torch.from_numpy(np.ones((DNA_output.size()[0],DNA_output.size()[1]))).cuda()
+        outputs = self.bert(DNA_output, input_mask=input_mask)
+        sequence_output, pooled_output = outputs[:2]
+
+        # add hidden states and attention if they are here
+        outputs = self.mlm(pooled_output, feature=DNA_feature, targets=targets) + outputs[2:]
+        return outputs
+
+
+@registry.register_task_model('multask_CH_prediction', 'transformer')
+class ProteinBertForMaskedLM(ProteinBertAbstractModel):
+
+    def __init__(self, config):
+        super().__init__(config)
+
+        self.bert = ProteinBertModel(config)
+        self.cnn = CH_CNN()
+        self.mlm = MultiValuePredictionHead(
+            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
+            ignore_index=-1)
+
+        self.init_weights()
+
+    def forward(self,DNA_data,
+                input_mask=None,
+                targets=None):
+        DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
+        DNA_output = torch.transpose(DNA_output,1,2)
+        input_mask = torch.from_numpy(np.ones((DNA_output.size()[0],DNA_output.size()[1]))).cuda()
+        outputs = self.bert(DNA_output, input_mask=input_mask)
+        sequence_output, pooled_output = outputs[:2]
+
+        # add hidden states and attention if they are here
+        outputs = self.mlm(pooled_output, feature=DNA_feature, targets=targets) + outputs[2:]
+        return outputs
+
+
+"""output DNA motifs learned by the first CNN layer in the finetuned INTERACT model from each cell type """
+@registry.register_task_model('CG_motif_discovery', 'transformer')
+class ProteinBertForMaskedLM(ProteinBertAbstractModel):
+
+    def __init__(self, config):
+        super().__init__(config)
+
+        self.bert = ProteinBertModel(config)
+        self.cnn = CG_CNN()
+        self.mlm = MultiValuePredictionHead(
             config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
             ignore_index=-1)
 
@@ -720,6 +862,161 @@ class ProteinBertForMaskedLM(ProteinBertAbstractModel):
                 targets=None):
         DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
         
+        DNA_output = torch.transpose(DNA_output,1,2)
+        input_mask = torch.from_numpy(np.ones((DNA_output.size()[0],DNA_output.size()[1]))).cuda()
+        outputs = self.bert(DNA_output, input_mask=input_mask)
+        sequence_output, pooled_output = outputs[:2]
+
+        # add hidden states and attention if they are here
+        outputs = self.mlm(pooled_output, feature=DNA_feature)
+        outputs = (DNA_motif,) + outputs
+        return outputs
+
+
+"""output DNA motifs learned by the first CNN layer in the finetuned INTERACT model from each cell type """
+@registry.register_task_model('CH_motif_discovery', 'transformer')
+class ProteinBertForMaskedLM(ProteinBertAbstractModel):
+
+    def __init__(self, config):
+        super().__init__(config)
+
+        self.bert = ProteinBertModel(config)
+        self.cnn = CH_CNN()
+        self.mlm = MultiValuePredictionHead(
+            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
+            ignore_index=-1)
+
+        self.init_weights()
+
+    def forward(self,DNA_data,
+                input_mask=None,
+                targets=None):
+        DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
+
+        DNA_output = torch.transpose(DNA_output,1,2)
+        input_mask = torch.from_numpy(np.ones((DNA_output.size()[0],DNA_output.size()[1]))).cuda()
+        outputs = self.bert(DNA_output, input_mask=input_mask)
+        sequence_output, pooled_output = outputs[:2]
+
+        # add hidden states and attention if they are here
+        outputs = self.mlm(pooled_output, feature=DNA_feature)
+        outputs = (DNA_motif,) + outputs
+        return outputs
+
+
+"""output DNA motifs learned by the first CNN layer in the finetuned INTERACT model from each cell type """
+@registry.register_task_model('CG_SNP_motif', 'transformer')
+class ProteinBertForMaskedLM(ProteinBertAbstractModel):
+
+    def __init__(self, config):
+        super().__init__(config)
+
+        self.bert = ProteinBertModel(config)
+        self.cnn = CG_CNN()
+        self.mlm = MultiValuePredictionHead(
+            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
+            ignore_index=-1)
+
+        self.init_weights()
+
+    def forward(self,DNA_data,
+                input_mask=None,
+                targets=None):
+        DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
+
+        DNA_output = torch.transpose(DNA_output,1,2)
+        input_mask = torch.from_numpy(np.ones((DNA_output.size()[0],DNA_output.size()[1]))).cuda()
+        outputs = self.bert(DNA_output, input_mask=input_mask)
+        sequence_output, pooled_output = outputs[:2]
+
+        # add hidden states and attention if they are here
+        outputs = self.mlm(pooled_output, feature=DNA_feature)
+        outputs = (DNA_motif,) + outputs
+        return outputs
+
+
+"""output DNA motifs learned by the first CNN layer in the finetuned INTERACT model from each cell type """
+@registry.register_task_model('CH_SNP_motif', 'transformer')
+class ProteinBertForMaskedLM(ProteinBertAbstractModel):
+
+    def __init__(self, config):
+        super().__init__(config)
+
+        self.bert = ProteinBertModel(config)
+        self.cnn = CH_CNN()
+        self.mlm = MultiValuePredictionHead(
+            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
+            ignore_index=-1)
+
+        self.init_weights()
+
+    def forward(self,DNA_data,
+                input_mask=None,
+                targets=None):
+        DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
+
+        DNA_output = torch.transpose(DNA_output,1,2)
+        input_mask = torch.from_numpy(np.ones((DNA_output.size()[0],DNA_output.size()[1]))).cuda()
+        outputs = self.bert(DNA_output, input_mask=input_mask)
+        sequence_output, pooled_output = outputs[:2]
+
+        # add hidden states and attention if they are here
+        outputs = self.mlm(pooled_output, feature=DNA_feature)
+        outputs = (DNA_motif,) + outputs
+        return outputs
+
+
+"""output DNA motifs learned by the first CNN layer in the finetuned INTERACT model from each cell type """
+@registry.register_task_model('CH_Denovo_motif', 'transformer')
+class ProteinBertForMaskedLM(ProteinBertAbstractModel):
+
+    def __init__(self, config):
+        super().__init__(config)
+
+        self.bert = ProteinBertModel(config)
+        self.cnn = CH_CNN()
+        self.mlm = MultiValuePredictionHead(
+            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
+            ignore_index=-1)
+
+        self.init_weights()
+
+    def forward(self,DNA_data,
+                input_mask=None,
+                targets=None):
+        DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
+
+        DNA_output = torch.transpose(DNA_output,1,2)
+        input_mask = torch.from_numpy(np.ones((DNA_output.size()[0],DNA_output.size()[1]))).cuda()
+        outputs = self.bert(DNA_output, input_mask=input_mask)
+        sequence_output, pooled_output = outputs[:2]
+
+        # add hidden states and attention if they are here
+        outputs = self.mlm(pooled_output, feature=DNA_feature)
+        outputs = (DNA_motif,) + outputs
+        return outputs
+
+
+"""output DNA motifs learned by the first CNN layer in the finetuned INTERACT model from each cell type """
+@registry.register_task_model('CG_Denovo_motif', 'transformer')
+class ProteinBertForMaskedLM(ProteinBertAbstractModel):
+
+    def __init__(self, config):
+        super().__init__(config)
+
+        self.bert = ProteinBertModel(config)
+        self.cnn = CG_CNN()
+        self.mlm = MultiValuePredictionHead(
+            config.hidden_size, config.task_size, config.hidden_act, config.layer_norm_eps,
+            ignore_index=-1)
+
+        self.init_weights()
+
+    def forward(self,DNA_data,
+                input_mask=None,
+                targets=None):
+        DNA_output, DNA_feature, DNA_motif = self.cnn(DNA_data)
+
         DNA_output = torch.transpose(DNA_output,1,2)
         input_mask = torch.from_numpy(np.ones((DNA_output.size()[0],DNA_output.size()[1]))).cuda()
         outputs = self.bert(DNA_output, input_mask=input_mask)

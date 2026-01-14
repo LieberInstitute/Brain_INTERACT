@@ -340,6 +340,8 @@ def run_valid_epoch(epoch_id: int,
                     runner: ForwardRunner,
                     viz: typing.Optional[visualization.TAPEVisualizer] = None,
                     is_master: bool = True) -> typing.Tuple[float, typing.Dict[str, float]]:
+    #import torch.multiprocessing
+    #torch.multiprocessing.set_sharing_strategy('file_system')
     num_batches = len(valid_loader)
     accumulator = utils.MetricsAccumulator()
 
@@ -353,23 +355,41 @@ def run_valid_epoch(epoch_id: int,
         accumulator.update(loss, metrics)
         predictions = outputs[1].squeeze(-1).cpu().numpy()
         targets = batch['targets'].cpu().numpy()
+        if predictions.ndim == 0: predictions = np.array([predictions])
         for idx in range(len(targets)):
-            pred, target = predictions[idx], targets[idx]
-            save_outputs.append({'prediction': 1-pred, 'target': 1-target})
+            pred = predictions[idx]
+            target = targets[idx]
+            save_outputs.append({'prediction': pred, 'target': target})
     # Reduce loss across ll processes if multiprocessing
     eval_loss = utils.reduce_scalar(accumulator.final_loss())
     metrics = {name: utils.reduce_scalar(value)
                for name, value in accumulator.final_metrics().items()}
-     
+    
     pred_values, target_labels = [], []
     for item in save_outputs:
         pred, target = item['prediction'], item['target']
         pred_values.append(pred)
-        target_labels.append(target)
+        target_labels.append(target) 
+    pred_values, target_labels = np.array(pred_values), np.array(target_labels)
+     
+    correlations = []
+    if pred_values.ndim == 1: pred_values = np.expand_dims(pred_values, axis=1)
+    if target_labels.ndim == 1: target_labels = np.expand_dims(target_labels, axis=1)
+    type_names = os.listdir("./datasets/snmQTL/snmC-seq3_CG/Major_types")
+    type_names = sorted(type_names)
+    for type_name in ["ASC", "EC", "ODC", "OPC", "MGC", "VLMC", "PC"]: type_names.remove(type_name)
+    for type_idx in range(len(target_labels[0])):
+        valid_mask = (target_labels[:, type_idx] > 0)
+        pearson = pearsonr(pred_values[valid_mask,type_idx], target_labels[valid_mask,type_idx])[0]
+        spearman = spearmanr(pred_values[valid_mask,type_idx], target_labels[valid_mask,type_idx])[0]
+        print(str(pearson) + "\t" + str(spearman))
+        correlations.append(pearson)
+    metrics["Correlation"] = np.mean(correlations)
+    """
     AUPR, ROC = aupr_and_roc(pred_values, target_labels)
     metrics["AUPR"] = AUPR
     metrics["ROC"] = ROC
-    
+    """
     print_str = f"Evaluation: [Loss: {eval_loss:.4g}]"
     for name, value in metrics.items():
         print_str += f"[{name.capitalize()}: {value:.4g}]"
@@ -429,6 +449,9 @@ def run_predict_epoch(eval_loader: DataLoader,
                    output_dir: str = './results',
                    is_master: bool = True,
                    split: str = 'test',) -> typing.List[typing.Dict[str, typing.Any]]:
+    #import torch.multiprocessing
+    #torch.multiprocessing.set_sharing_strategy('file_system')
+
     torch.set_grad_enabled(False)
     runner.eval()
     accumulator = utils.MetricsAccumulator()
@@ -442,20 +465,36 @@ def run_predict_epoch(eval_loader: DataLoader,
         targets = batch['targets'].cpu().numpy()
         for idx in range(len(targets)):
             pred, target = predictions[idx], targets[idx]
-            save_outputs.append({'prediction': 1-pred, 'target': 1-target})
+            save_outputs.append({'prediction': pred, 'target': target})
     metrics = {name: utils.reduce_scalar(value)
                for name, value in accumulator.final_metrics().items()}
     test_loss = utils.reduce_scalar(accumulator.final_loss())
-     
+    
     pred_values, target_labels = [], []
     for item in save_outputs:
         pred, target = item['prediction'], item['target']
         pred_values.append(pred)
         target_labels.append(target)
+    pred_values, target_labels = np.array(pred_values), np.array(target_labels)
+    
+    correlations = []
+    if pred_values.ndim == 1: pred_values = np.expand_dims(pred_values, axis=1)
+    if target_labels.ndim == 1: target_labels = np.expand_dims(target_labels, axis=1)
+    type_names = os.listdir("./datasets/snmQTL/snmC-seq3_CG/Major_types")
+    type_names = sorted(type_names)
+    for type_name in ["ASC", "EC", "ODC", "OPC", "MGC", "VLMC", "PC"]: type_names.remove(type_name)
+    for type_idx in range(len(target_labels[0])):
+        valid_mask = (target_labels[:, type_idx] > 0)
+        pearson = pearsonr(pred_values[valid_mask,type_idx], target_labels[valid_mask,type_idx])[0]
+        spearman = spearmanr(pred_values[valid_mask,type_idx], target_labels[valid_mask,type_idx])[0]
+        print(str(pearson) + "\t" + str(spearman))
+        correlations.append(pearson)
+    metrics["Correlation"] = np.mean(correlations)
+    """
     AUPR, ROC = aupr_and_roc(pred_values, target_labels)
     metrics["AUPR"] = AUPR
     metrics["ROC"] = ROC
-    
+    """
     print_str = f"Test: [Loss: {test_loss:.4g}]"
     for name, value in metrics.items():
         print_str += f"[{name.capitalize()}: {value:.4g}]"
@@ -477,48 +516,26 @@ def run_reference_predict(eval_loader: DataLoader,
     for batch in tqdm(eval_loader, desc='Evaluation', total=len(eval_loader),
                       disable=not is_master):
         outputs = runner.forward(batch, return_outputs=True, no_loss=True)  # type: ignore
-        positions = batch['position'].cpu().numpy()
-        predictions = outputs[0].squeeze(-1).cpu().numpy()
+        positions = batch['positions']
+        strands = batch['strands']
+        predictions = outputs[1].squeeze(-1).cpu().numpy()
+        targets = batch['targets'].squeeze(-1).cpu().numpy()
         for idx in range(len(positions)):
-            prediction, position = predictions[idx], positions[idx]
-            save_outputs.append({'prediction': prediction, 'position': position})
-            methylation_data.append([position,prediction])
+            if predictions.ndim == 2:
+                prediction, position, strand, target = predictions[idx], positions[idx], strands[idx], targets[idx]
+            else:
+                prediction, position, strand, target = [predictions[idx]], positions[idx], strands[idx], [targets[idx]]
+            save_outputs.append({'prediction': prediction, 'position': position, 'strand':strand, 'target':target})
+            methylation_data.append([position, prediction, strand, target])
     methylation_data = sorted(methylation_data, key=lambda item: item[0])
     output = open(output_dir + "/" + split + ".txt", "w")
-    for item in methylation_data: output.write(split + "\t" + str(item[0]) + "\t" + str(item[1]) + "\n")
+    for item in methylation_data:
+        pred_line, target_line = ",".join([str(i) for i in item[1]]), ",".join([str(i) for i in item[3]])
+        output.write(split + "\t" + str(item[0]) + "\t" + item[2] + "\t" + pred_line + "\t"  + target_line + "\n")
     output.close()
 
 
-def run_expression_predict(eval_loader: DataLoader,
-                   runner: ForwardRunner,
-                   output_dir: str = './results',
-                   is_master: bool = True,
-                   split: str = 'test',) -> typing.List[typing.Dict[str, typing.Any]]:
-    torch.set_grad_enabled(False)
-    runner.eval()
-    accumulator = utils.MetricsAccumulator()
-
-    save_outputs = []
-    for batch in tqdm(eval_loader, desc='Evaluation', total=len(eval_loader),
-                      disable=not is_master):
-        outputs = runner.forward(batch, return_outputs=True, no_loss=True)  # type: ignore
-        positions = batch['position'].cpu().numpy()
-        chroms = batch['chrom']
-        predictions = outputs[0].squeeze(-1).cpu().numpy()
-        for idx in range(len(positions)):
-            prediction, position, chrom = predictions[idx], positions[idx], chroms[idx]
-            save_outputs.append({'prediction': prediction.tolist(), 'position': position, 'chrom': chrom})
-
-    output = open(output_dir + "/" + split + ".txt", "w")
-    for item in save_outputs:
-        chrom, position, prediction = item['chrom'], item['position'], item['prediction']
-        prediction = [str(i) for i in prediction]
-        line = ",".join(prediction)
-        output.write(chrom + "\t" + str(position) + "\t" + line + "\n") 
-    output.close()
-
-
-def run_mQTL_predict(eval_loader: DataLoader,
+def CG_mQTL_predict(eval_loader: DataLoader,
                    runner: ForwardRunner,
                    output_dir: str = './results',
                    is_master: bool = True,
@@ -529,94 +546,56 @@ def run_mQTL_predict(eval_loader: DataLoader,
     torch.set_grad_enabled(False)
     runner.eval()
 
-    save_outputs = []
+    save_outputs, methylation_data = [], {}
     for batch in tqdm(eval_loader, desc='Evaluation', total=len(eval_loader),
                       disable=not is_master):
         outputs = runner.forward(batch, return_outputs=True, no_loss=True)  # type: ignore
-        cpg_positions = batch['CPG_pos']
-        snp_positions = batch['VAR_pos']
+        cpg_positions = batch['CPG_pos'].cpu().numpy()
+        snp_positions = batch['VAR_pos'].cpu().numpy()
         predictions = outputs[0].squeeze(-1).cpu().numpy()
         for idx in range(len(predictions)):
             cpg_pos, snp_pos, pred = cpg_positions[idx], snp_positions[idx], predictions[idx]
             save_outputs.append({'cpg_position': cpg_pos, 'snp_position': snp_pos, 'prediction': pred})
     
-    gpu_idx = str(torch.cuda.current_device())
-    output = open(output_dir+"/"+split+"_"+str(gpu_idx)+".txt","w")
     for item in save_outputs:
         cpg_position, snp_position, pred = item['cpg_position'], item['snp_position'], item['prediction']
-        line = str(cpg_position.data.cpu().numpy()) + "\t" + str(snp_position.data.cpu().numpy()) + "\t" + str(pred)
-        output.write(line + "\n")
-    output.close()
+        methylation_data[str(cpg_position)+"_"+str(snp_position)] = pred
+    output =  output_dir + "/" + split
+    np.save(output, methylation_data, allow_pickle=True)
     return save_outputs
 
 
-def run_DNA_motif(eval_loader: DataLoader,
+def CH_mQTL_predict(eval_loader: DataLoader,
                    runner: ForwardRunner,
                    output_dir: str = './results',
                    is_master: bool = True,
                    split: str = 'test',) -> typing.List[typing.Dict[str, typing.Any]]:
+    import torch.multiprocessing
+    torch.multiprocessing.set_sharing_strategy('file_system')
+
     torch.set_grad_enabled(False)
     runner.eval()
-    final_motif, final_weight, save_outputs, num_batch = [], [], {}, 0
-         
-    target_file = output_dir + "/max_activation.npz"
-    max_activation = np.load(target_file)["max_activation"]
-    for motif_idx in range(0,512):
-        if max_activation[motif_idx] == 0: continue
-        output = open(output_dir + "/motif_"+str(motif_idx)+".txt", "w")
-        output.write("chrom\tposition\tsequence\tmatch_score\tmax_score\ttarget\n")
-    
+
+    save_outputs, methylation_data = [], {}
     for batch in tqdm(eval_loader, desc='Evaluation', total=len(eval_loader),
                       disable=not is_master):
         outputs = runner.forward(batch, return_outputs=True, no_loss=True)  # type: ignore
-        
-        #targets = batch['targets'].cpu().numpy()     
-        sequences = batch['sequence']
-        chroms = batch['chrom']
-        positions = batch['position']
-        motifs = outputs[0].squeeze(-1).cpu().numpy()
-        targets = outputs[1].squeeze(-1).cpu().numpy()
-        motif_weight, num_batch = list(motifs), num_batch + 1
-        for motif_idx in range(0,512):
-            max_score = max_activation[motif_idx]
-            if max_activation[motif_idx] == 0: continue
-            if "motif_"+str(motif_idx) not in save_outputs.keys(): save_outputs["motif_"+str(motif_idx)] = []
-            for seq_idx in range(0,len(motif_weight)):
-                sequence = sequences[seq_idx]
-                position = positions[seq_idx]
-                chrom = chroms[seq_idx]
-                target = targets[seq_idx]
-                pos_idx = np.argmax(motif_weight[seq_idx][motif_idx])
-                match_score = motif_weight[seq_idx][motif_idx][pos_idx]
-                pos_idx = pos_idx - 4
-                if pos_idx < 0 or (pos_idx + 10) > 2000: continue
-                motif_sequence = sequence[pos_idx:pos_idx+10]
-                save_outputs["motif_"+str(motif_idx)].append([chrom, position, motif_sequence, match_score, max_score, target])
-        if num_batch % 200 != 0: continue
-        for motif_name in save_outputs.keys():
-            output = open(output_dir + "/"+str(motif_name)+".txt","a")
-            for item in save_outputs[motif_name]:
-                chrom,position,sequence,match_score,max_score,target = item[0],item[1],item[2],item[3],item[4],item[5]
-                output.write(chrom+"\t"+str(position)+"\t"+sequence+"\t"+str(match_score)+"\t"+str(max_score)+"\t"+str(target)+"\n")
-        save_outputs = {}
-    for motif_name in save_outputs.keys():
-        output = open(output_dir + "/"+str(motif_name)+".txt","a")
-        for item in save_outputs[motif_name]:
-            chrom,position,sequence,match_score,max_score,target = item[0],item[1],item[2],item[3],item[4],item[5]
-            output.write(chrom+"\t"+str(position)+"\t"+sequence+"\t"+str(match_score)+"\t"+str(max_score)+"\t"+str(target)+"\n")
-        output.close()
-    """
-        max_weight = torch.max(outputs[0], axis=2)[0]
-        max_weight = torch.max(max_weight, axis=0)[0]
-        final_weight.append(max_weight.data.cpu().numpy())
-    
-    final_weight = np.array(final_weight)
-    final_weight = np.max(final_weight,axis=0)
-    print(final_weight)
-    print(np.sum(final_weight>0))
-    target_file = output_dir + "/max_activation"
-    np.savez_compressed(target_file, max_activation=final_weight)
-    """
+        cpg_positions = batch['CPG_pos'].cpu().numpy()
+        snp_positions = batch['VAR_pos'].cpu().numpy()
+        predictions = outputs[0].squeeze(-1).cpu().numpy()
+        strands = batch['strands']
+        if predictions.ndim == 0: predictions = np.array([predictions])
+        for idx in range(len(predictions)):
+            cpg_pos, snp_pos, pred, strand = cpg_positions[idx], snp_positions[idx], predictions[idx], strands[idx]
+            save_outputs.append({'cpg_position': cpg_pos, 'snp_position': snp_pos, 'strand': strand, 'prediction': pred})
+
+    for item in save_outputs:
+        cpg_position, snp_position, strand, pred = item['cpg_position'], item['snp_position'], item['strand'], item['prediction']
+        methylation_data[str(cpg_position)+"_"+str(snp_position)+"_"+strand] = pred
+    output =  output_dir + "/" + split
+    np.save(output, methylation_data, allow_pickle=True)
+    return save_outputs
+
 
 def run_DNA_attention(eval_loader: DataLoader,
                    runner: ForwardRunner,
@@ -643,6 +622,144 @@ def run_DNA_attention(eval_loader: DataLoader,
     np.save(output, negative_attentions, allow_pickle=True)
     return positive_attentions, negative_attentions
     
+
+def run_motif_activation(eval_loader: DataLoader,
+                   runner: ForwardRunner,
+                   output_dir: str = './results',
+                   is_master: bool = True,
+                   split: str = 'test',) -> typing.List[typing.Dict[str, typing.Any]]:
+    torch.set_grad_enabled(False)
+    runner.eval()
+    final_motif, final_weight, save_outputs, num_batch = [], [], {}, 0
+    for batch in tqdm(eval_loader, desc='Evaluation', total=len(eval_loader),
+                      disable=not is_master):
+        outputs = runner.forward(batch, return_outputs=True, no_loss=True)  # type: ignore
+        chroms, equences = batch['chrom'], batch['sequence']
+        motifs, targets = outputs[0].squeeze(-1).cpu().numpy(), outputs[1].squeeze(-1).cpu().numpy()
+        motif_weight, num_batch = list(motifs), num_batch + 1
+        max_weight = torch.max(outputs[0], axis=2)[0]
+        max_weight = torch.max(max_weight, axis=0)[0]
+        final_weight.append(max_weight.data.cpu().numpy())
+    final_weight = np.array(final_weight)
+    final_weight = np.max(final_weight,axis=0)
+    os.system("mkdir " + output_dir)
+    target_file = output_dir + "/max_activation"
+    np.savez_compressed(target_file, max_activation=final_weight)
+
+
+def run_reference_motif(eval_loader: DataLoader,
+                   runner: ForwardRunner,
+                   output_dir: str = './results',
+                   is_master: bool = True,
+                   split: str = 'test',) -> typing.List[typing.Dict[str, typing.Any]]:
+    torch.set_grad_enabled(False)
+    runner.eval()
+    final_motif, final_weight, save_outputs, num_batch = [], [], {}, 0 
+    max_activation = np.load(output_dir + "/max_activation.npz")["max_activation"]
+    for motif_idx in range(0, 768):
+        if motif_idx >= len(max_activation): continue
+        if max_activation[motif_idx] == 0: continue
+        output = open(output_dir + "/motif_"+str(motif_idx)+".txt", "w")
+        output.write("chrom\tposition\tsequence\tmatch_score\tmax_score\ttarget\n")
+    for batch in tqdm(eval_loader, desc='Evaluation', total=len(eval_loader),
+                      disable=not is_master):
+        outputs = runner.forward(batch, return_outputs=True, no_loss=True)  # type: ignore
+        chroms, positions, sequences = batch['chrom'], batch['position'], batch['sequence']
+        motifs, targets = outputs[0].squeeze(-1).cpu().numpy(), outputs[1].squeeze(-1).cpu().numpy()
+        motif_weight, num_batch = list(motifs), num_batch + 1
+          
+        for motif_idx in range(0, 768):
+            if motif_idx >= len(max_activation): continue
+            max_score = max_activation[motif_idx]
+            if max_activation[motif_idx] == 0: continue
+            if "motif_"+str(motif_idx) not in save_outputs.keys(): save_outputs["motif_"+str(motif_idx)] = []
+            for seq_idx in range(0,len(motif_weight)):
+                chrom, position, sequence, target = chroms[seq_idx], positions[seq_idx], sequences[seq_idx], targets[seq_idx]
+                pos_idx = np.argmax(motif_weight[seq_idx][motif_idx])
+                match_score = motif_weight[seq_idx][motif_idx][pos_idx]
+                pos_idx = pos_idx - 4
+                if pos_idx < 0 or (pos_idx + 10) > 2000: continue
+                motif_sequence = sequence[pos_idx:pos_idx+10]
+                save_outputs["motif_"+str(motif_idx)].append([chrom, position, motif_sequence, match_score, max_score])
+        if num_batch % 200 != 0: continue
+        for motif_name in save_outputs.keys():
+            output = open(output_dir + "/"+str(motif_name)+".txt","a")
+            for item in save_outputs[motif_name]:
+                chrom, position, sequence, match_score, max_score = item[0], item[1], item[2], item[3], item[4]
+                output.write(chrom+"\t"+str(position)+"\t"+sequence+"\t"+str(match_score)+"\t"+str(max_score)+"\n")
+        save_outputs = {}
+    for motif_name in save_outputs.keys():
+        output = open(output_dir + "/"+str(motif_name)+".txt","a")
+        for item in save_outputs[motif_name]:
+            chrom, position, sequence, match_score, max_score = item[0], item[1], item[2], item[3], item[4]
+            output.write(chrom+"\t"+str(position)+"\t"+sequence+"\t"+str(match_score)+"\t"+str(max_score)+"\n")
+    return max_activation, save_outputs
+
+
+def run_variation_motif(eval_loader: DataLoader,
+                   runner: ForwardRunner,
+                   output_dir: str = './results',
+                   is_master: bool = True,
+                   split: str = 'test',) -> typing.List[typing.Dict[str, typing.Any]]:
+    torch.set_grad_enabled(False)
+    runner.eval()
+    final_motif, final_weight, save_outputs, num_batch = [], [], {}, 0
+    max_activation = np.load(output_dir + "/max_activation.npz")["max_activation"]
+    for motif_idx in range(0, 768):
+        if motif_idx >= len(max_activation): continue
+        if max_activation[motif_idx] == 0: continue
+        output = open(output_dir + "/motif_"+str(motif_idx)+".txt", "w")
+        output.write("chrom\tcpg_position\tsnp_position\tposition\tsequence\tmatch_score\n")
+    for batch in tqdm(eval_loader, desc='Evaluation', total=len(eval_loader),
+                      disable=not is_master):
+        outputs = runner.forward(batch, return_outputs=True, no_loss=True)  # type: ignore
+        chroms, sequences = batch['chrom'], batch['sequence']
+        cpg_positions, snp_positions = batch['cpg_position'], batch['snp_position']
+        motifs, targets = outputs[0].squeeze(-1).cpu().numpy(), outputs[1].squeeze(-1).cpu().numpy()
+        motif_weight, num_batch = list(motifs), num_batch + 1
+
+        for motif_idx in range(0, 768):
+            if motif_idx >= len(max_activation): continue
+            max_score = max_activation[motif_idx]
+            if max_activation[motif_idx] == 0: continue
+            if "motif_"+str(motif_idx) not in save_outputs.keys(): save_outputs["motif_"+str(motif_idx)] = []
+            for seq_idx in range(0, len(motif_weight)):
+                chrom, sequence, target = chroms[seq_idx], sequences[seq_idx], targets[seq_idx]
+                cpg_position, snp_position = cpg_positions[seq_idx], snp_positions[seq_idx]
+                """
+                pos_idx = np.argmax(motif_weight[seq_idx][motif_idx])
+                match_score = motif_weight[seq_idx][motif_idx][pos_idx]
+                pos_idx = pos_idx - 4
+                if pos_idx < 0 or (pos_idx + 10) > 2000: continue
+                motif_sequence = sequence[pos_idx:pos_idx+10]
+                save_outputs["motif_"+str(motif_idx)].append([chrom, cpg_position, snp_position, motif_sequence, match_score])
+                """
+            
+                start, stop = max(0,1000+(snp_position-cpg_position)-9), min(2000,1000+(snp_position-cpg_position)+10)
+                #pos_idx = np.argmax(motif_weight[seq_idx][motif_idx][start:stop])
+                #pos_idx = start + pos_idx
+                for idx in range(start, stop):
+                    position = cpg_position-1000 + idx
+                    match_score = motif_weight[seq_idx][motif_idx][idx]
+                    if match_score == 0: continue
+                    pos_idx = idx - 4
+                    if pos_idx < 0 or (pos_idx + 10) > 2000: continue
+                    motif_sequence = sequence[pos_idx:pos_idx+10]
+                    save_outputs["motif_"+str(motif_idx)].append([chrom,cpg_position,snp_position,position,motif_sequence,match_score])
+
+        if num_batch % 200 != 0: continue
+        for motif_name in save_outputs.keys():
+            output = open(output_dir + "/"+str(motif_name)+".txt","a")
+            for item in save_outputs[motif_name]:
+                chrom, cpg_position, snp_position, position, sequence, match_score = item[0], item[1], item[2], item[3], item[4], item[5]
+                output.write(chrom+"\t"+str(cpg_position)+"\t"+str(snp_position)+"\t"+str(position)+"\t"+sequence+"\t"+str(match_score)+"\n")
+        save_outputs = {}
+    for motif_name in save_outputs.keys():
+        output = open(output_dir + "/"+str(motif_name)+".txt","a")
+        for item in save_outputs[motif_name]:
+            chrom, cpg_position, snp_position, position, sequence, match_score = item[0], item[1], item[2], item[3], item[4], item[5]
+            output.write(chrom+"\t"+str(cpg_position)+"\t"+str(snp_position)+"\t"+str(position)+"\t"+sequence+"\t"+str(match_score)+"\n")
+    return max_activation, save_outputs
 
 
 def run_train(model_type: str,
@@ -675,7 +792,7 @@ def run_train(model_type: str,
               patience: int = -1,
               resume_from_checkpoint: bool = False) -> None:
 
-    # SETUP AND LOGGING CODE #
+    #Pearson SETUP AND LOGGING CODE #
     input_args = locals()
     device, n_gpu, is_master = utils.setup_distributed(
         local_rank, no_cuda)
@@ -692,18 +809,18 @@ def run_train(model_type: str,
     utils.barrier_if_distributed()
     utils.setup_logging(local_rank, save_path, log_level)
     utils.set_random_seeds(seed, n_gpu)
+    train_chroms = ["chr1","chr2","chr3","chr4","chr5","chr6","chr7","chr8"]
+    valid_chroms = ["chr9","chr11","chr13","chr15","chr17","chr19","chr21"]
+    test_chroms = ["chr10","chr12","chr14","chr16","chr18","chr20","chr22"]
     train_dataset = utils.setup_dataset(task, data_dir, "train", tokenizer)#train
-    valid_dataset = utils.setup_dataset(task, data_dir, "chr21", tokenizer)
-    test_dataset = utils.setup_dataset(task, data_dir, "chr22", tokenizer)
+    valid_dataset = utils.setup_dataset(task, data_dir, "chr21", tokenizer)#"chr21"
+    test_dataset = utils.setup_dataset(task, data_dir, "chr22", tokenizer)#"chr22"
     train_loader = utils.setup_loader(
-        train_dataset, batch_size, local_rank, n_gpu,
-        gradient_accumulation_steps, num_workers)
+        train_dataset, batch_size, local_rank, n_gpu, gradient_accumulation_steps, num_workers)
     valid_loader = utils.setup_loader(
-        valid_dataset, batch_size, local_rank, n_gpu,
-        gradient_accumulation_steps, num_workers)
+        valid_dataset, batch_size, local_rank, n_gpu, gradient_accumulation_steps, num_workers)
     test_loader = utils.setup_loader(
-        test_dataset, batch_size, local_rank, n_gpu,
-        1, num_workers) 
+        test_dataset, batch_size, local_rank, n_gpu, 1, num_workers) 
 
     num_train_optimization_steps = utils.get_num_train_optimization_steps(
         train_dataset, batch_size, num_train_epochs)
@@ -786,7 +903,154 @@ def run_train(model_type: str,
             # Save trained model
             #Strength = valid_metrics["Specificity"]
             Strength = (valid_metrics["Sensitivity"] + valid_metrics["Specificity"]) / 2
-            #Strength = valid_metrics["AUPR"]
+            if do_save(epoch_id, num_evals_no_improvement) and Strength > best_performance:
+                best_performance = Strength
+                logger.info("** ** * Saving trained model ** ** * ")
+                # Only save the model itself
+                runner.save_state(save_path, epoch_id)
+                logger.info(f"Saving model checkpoint to {save_path}")
+
+            utils.barrier_if_distributed()
+            if patience > 0 and num_evals_no_improvement >= patience:
+                logger.info(f"Finished training at epoch {epoch_id} because no "
+                            f"improvement for {num_evals_no_improvement} epochs.")
+                logger.log(35, f"Best Val Loss: {best_val_loss}")
+                if local_rank != -1: raise errors.EarlyStopping
+                else: break
+    logger.info(f"Finished training after {num_train_epochs} epochs.")
+    if best_val_loss != float('inf'):
+        logger.log(35, f"Best Val Loss: {best_val_loss}")
+
+
+def denovo_train(model_type: str,
+              task: str,
+              learning_rate: float = 1e-4,
+              split: str = 'test',
+              batch_size: int = 1024,
+              num_train_epochs: int = 10,
+              num_log_iter: int = 20,
+              fp16: bool = False,
+              warmup_steps: int = 10000,
+              gradient_accumulation_steps: int = 1,
+              loss_scale: int = 0,
+              max_grad_norm: float = 1.0,
+              exp_name: typing.Optional[str] = None,
+              from_pretrained: typing.Optional[str] = None,
+              log_dir: str = './logs',
+              eval_freq: int = 1,
+              save_freq: typing.Union[int, str] = 1,
+              model_config_file: typing.Optional[str] = None,
+              data_dir: str = './data',
+              output_dir: str = './results',
+              no_cuda: bool = False,
+              seed: int = 42,
+              local_rank: int = -1,
+              tokenizer: str = 'iupac',
+              num_workers: int = 8,
+              debug: bool = False,
+              log_level: typing.Union[str, int] = logging.INFO,
+              patience: int = -1,
+              resume_from_checkpoint: bool = False) -> None:
+
+    #Pearson SETUP AND LOGGING CODE #
+    input_args = locals()
+    device, n_gpu, is_master = utils.setup_distributed(
+        local_rank, no_cuda)
+
+    exp_dir = utils.get_expname(exp_name, task, model_type)
+    save_path = Path(output_dir)
+
+    if is_master:
+        # save all the hidden parameters.
+        save_path.mkdir(parents=True, exist_ok=True)
+        with (save_path / 'args.json').open('w') as f:
+            json.dump(input_args, f)
+
+    utils.barrier_if_distributed()
+    utils.setup_logging(local_rank, save_path, log_level)
+    utils.set_random_seeds(seed, n_gpu)
+    train_dataset = utils.setup_dataset(task, data_dir, "train_data", tokenizer)#train
+    valid_dataset = utils.setup_dataset(task, data_dir, "valid_data", tokenizer)#"chr21"
+    test_dataset = utils.setup_dataset(task, data_dir, "test_data", tokenizer)#"chr22"
+    train_loader = utils.setup_loader(
+        train_dataset, batch_size, local_rank, n_gpu, gradient_accumulation_steps, num_workers)
+    valid_loader = utils.setup_loader(
+        valid_dataset, batch_size, local_rank, n_gpu, gradient_accumulation_steps, num_workers)
+    test_loader = utils.setup_loader(
+        test_dataset, batch_size, local_rank, n_gpu, 1, num_workers)
+
+    num_train_optimization_steps = utils.get_num_train_optimization_steps(
+        train_dataset, batch_size, num_train_epochs)
+
+    model = registry.get_task_model(model_type, task, model_config_file, from_pretrained)
+    model = model.to(device)
+    optimizer = utils.setup_optimizer(model, learning_rate)
+    viz = visualization.get(log_dir, exp_dir, local_rank, debug=debug)
+    viz.log_config(input_args)
+    viz.log_config(model.config.to_dict())
+    viz.watch(model)
+
+    logger.info(
+        f"device: {device} "
+        f"n_gpu: {n_gpu}, "
+        f"distributed_training: {local_rank != -1}, "
+        f"16-bits training: {fp16}")
+
+    runner = BackwardRunner(
+        model, optimizer, gradient_accumulation_steps, device, n_gpu,
+        fp16, local_rank, max_grad_norm, warmup_steps, num_train_optimization_steps)
+
+    runner.initialize_fp16()
+    if resume_from_checkpoint:
+        assert from_pretrained is not None
+        start_epoch = runner.resume_from_checkpoint(from_pretrained)
+    else:
+        start_epoch = 0
+    runner.initialize_distributed_model()
+
+    num_train_optimization_steps = utils.get_num_train_optimization_steps(
+        train_dataset, batch_size, num_train_epochs)
+    is_master = local_rank in (-1, 0)
+
+    if isinstance(save_freq, str) and save_freq != 'improvement':
+        raise ValueError(
+            f"Only recongized string value for save_freq is 'improvement'"
+            f", received: {save_freq}")
+    if save_freq == 'improvement' and eval_freq <= 0:
+        raise ValueError("Cannot set save_freq to 'improvement' and eval_freq < 0")
+
+    num_trainable_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    logger.info("***** Running training *****")
+    logger.info("  Num examples = %d", len(train_dataset))
+    logger.info("  Batch size = %d", batch_size)
+    logger.info("  Num epochs = %d", num_train_epochs)
+    logger.info("  Num train steps = %d", num_train_optimization_steps)
+    logger.info("  Num parameters = %d", num_trainable_parameters)
+
+    best_val_loss = float('inf')
+    num_evals_no_improvement = 0
+
+    def do_save(epoch_id: int, num_evals_no_improvement: int) -> bool:
+        if not is_master: return False
+        if isinstance(save_freq, int): return ((epoch_id + 1) % save_freq == 0) or ((epoch_id + 1) == num_train_epochs)
+        else: return num_evals_no_improvement == 0
+    utils.barrier_if_distributed()
+
+    # ACTUAL TRAIN/EVAL LOOP #
+    best_performance = 0.0
+    with utils.wrap_cuda_oom_error(local_rank, batch_size, n_gpu, gradient_accumulation_steps):
+        for epoch_id in range(start_epoch, num_train_epochs):
+            run_train_epoch(epoch_id, train_loader, runner, viz, num_log_iter, gradient_accumulation_steps)
+            if eval_freq > 0 and (epoch_id + 1) % eval_freq == 0:
+                val_loss, valid_metrics = run_valid_epoch(epoch_id, valid_loader, runner, viz, is_master)
+                save_outputs, test_metrics = run_predict_epoch(test_loader, runner, output_dir, is_master, split)
+                if val_loss < best_val_loss:
+                    best_val_loss = val_loss
+                    num_evals_no_improvement = 0
+                else:
+                    num_evals_no_improvement += 1
+            # Save trained model
+            Strength = (valid_metrics["Sensitivity"] + valid_metrics["Specificity"]) / 2
             if do_save(epoch_id, num_evals_no_improvement) and Strength > best_performance:
                 best_performance = Strength
                 logger.info("** ** * Saving trained model ** ** * ")
@@ -857,10 +1121,10 @@ def run_pretrain(model_type: str,
     valid_dataset = utils.setup_dataset(task, data_dir, ['chr21'], tokenizer)
     #test_dataset = utils.setup_dataset(task, data_dir, ['chr22'], tokenizer)
     valid_loader = utils.setup_loader(valid_dataset, batch_size, local_rank, n_gpu,
-                          gradient_accumulation_steps, num_workers)
+                          gradient_accumulation_steps, 0)
     #test_loader = utils.setup_loader(test_dataset, batch_size, local_rank, n_gpu,
-    #                      gradient_accumulation_steps, num_workers)
-    num_train_optimization_steps = 500000
+    #                      gradient_accumulation_steps, 0)
+    num_train_optimization_steps = 5000000
 
     model = registry.get_task_model(model_type, task, model_config_file, from_pretrained)
     model = model.to(device)
@@ -911,12 +1175,15 @@ def run_pretrain(model_type: str,
 
     utils.barrier_if_distributed()
 
-    #val_loss, valid_metrics = run_valid_epoch(0, valid_loader, runner, viz, is_master)
+    val_loss, valid_metrics = run_valid_epoch(0, valid_loader, runner, viz, is_master)
     #save_outputs, metrics = run_predict_epoch(test_loader, runner, output_dir, is_master, split)
     # ACTUAL TRAIN/EVAL LOOP #
     best_performance = 0.0
     chroms = [["chr1","chr20"],["chr2","chr19"],["chr3","chr18"],["chr4","chr17"],["chr5","chr16"],
-            ["chr6","chr15"],["chr7","chr14"],["chr8","chr13"],["chr9","chr12"],["chr10","chr11"]]
+        ["chr6","chr15"],["chr7","chr14"],["chr8","chr13"],["chr9","chr12"],["chr10","chr11"]]
+    #chroms = ["split0","split1","split2","split3","split4","split5","split6","split7","split8",
+    #    "split9","split10","split11","split12","split13","split14","split15","split16","split17",
+    #    "split18","split19","split20","split21","split22","split23","split24"]
     with utils.wrap_cuda_oom_error(local_rank, batch_size, n_gpu, gradient_accumulation_steps):
         for epoch_id in range(start_epoch, num_train_epochs):
             for idx in range(0, len(chroms)):
@@ -941,8 +1208,8 @@ def run_pretrain(model_type: str,
                         num_evals_no_improvement += 1
 
                 # Save trained model
-                Strength = valid_metrics["Pearson"]
-                if do_save(epoch_id, num_evals_no_improvement) and Strength > best_performance:
+                Strength = valid_metrics["Correlation"]
+                if do_save(epoch_id, num_evals_no_improvement) and (Strength > best_performance):#idx == 9
                     best_performance = Strength
                     logger.info("** ** * Saving trained model ** ** * ")
                     # Only save the model itself
@@ -1151,9 +1418,103 @@ def run_predict(model_type: str,
     logger.info("  Num parameters = %d", num_trainable_parameters)
 
     utils.barrier_if_distributed()
-    run_mQTL_predict(test_loader, runner, output_dir, is_master, split)
+    CH_mQTL_predict(test_loader, runner, output_dir, is_master, split)
     #run_reference_predict(test_loader, runner, output_dir, is_master, split)
     
+
+def run_CG_predict(model_type: str,
+              task: str,
+              learning_rate: float = 1e-4,
+              split: str = 'test',
+              batch_size: int = 1024,
+              num_train_epochs: int = 10,
+              num_log_iter: int = 20,
+              fp16: bool = False,
+              warmup_steps: int = 10000,
+              gradient_accumulation_steps: int = 1,
+              loss_scale: int = 0,
+              max_grad_norm: float = 1.0,
+              exp_name: typing.Optional[str] = None,
+              from_pretrained: typing.Optional[str] = None,
+              log_dir: str = './logs',
+              eval_freq: int = 1,
+              save_freq: typing.Union[int, str] = 1,
+              model_config_file: typing.Optional[str] = None,
+              data_dir: str = './data',
+              output_dir: str = './results',
+              no_cuda: bool = False,
+              seed: int = 42,
+              local_rank: int = -1,
+              tokenizer: str = 'iupac',
+              num_workers: int = 8,
+              debug: bool = False,
+              log_level: typing.Union[str, int] = logging.INFO,
+              patience: int = -1,
+              resume_from_checkpoint: bool = False) -> None:
+
+    # SETUP AND LOGGING CODE #
+    input_args = locals()
+    device, n_gpu, is_master = utils.setup_distributed(
+        local_rank, no_cuda)
+
+    exp_dir = utils.get_expname(exp_name, task, model_type)
+    save_path = Path(output_dir)
+
+    utils.barrier_if_distributed()
+    utils.setup_logging(local_rank, save_path, log_level)
+    utils.set_random_seeds(seed, n_gpu)
+    test_dataset = utils.setup_dataset(task, data_dir, split, tokenizer)
+    test_loader = utils.setup_loader(
+        test_dataset, batch_size, local_rank, n_gpu,
+        1, num_workers)
+
+    num_train_optimization_steps = utils.get_num_train_optimization_steps(
+        test_dataset, batch_size, num_train_epochs)
+
+    model = registry.get_task_model(model_type, task, model_config_file, from_pretrained)
+    model = model.to(device)
+    optimizer = utils.setup_optimizer(model, learning_rate)
+    viz = visualization.get(log_dir, exp_dir, local_rank, debug=debug)
+    viz.log_config(input_args)
+    viz.log_config(model.config.to_dict())
+    viz.watch(model)
+
+    logger.info(
+        f"device: {device} "
+        f"n_gpu: {n_gpu}, "
+        f"distributed_training: {local_rank != -1}, "
+        f"16-bits training: {fp16}")
+
+    runner = BackwardRunner(
+        model, optimizer, gradient_accumulation_steps, device, n_gpu,
+        fp16, local_rank, max_grad_norm, warmup_steps, num_train_optimization_steps)
+
+    runner.initialize_fp16()
+    if resume_from_checkpoint:
+        assert from_pretrained is not None
+        start_epoch = runner.resume_from_checkpoint(from_pretrained)
+    else:
+        start_epoch = 0
+    runner.initialize_distributed_model()
+    is_master = local_rank in (-1, 0)
+
+    if isinstance(save_freq, str) and save_freq != 'improvement':
+        raise ValueError(
+            f"Only recongized string value for save_freq is 'improvement'"
+            f", received: {save_freq}")
+
+    if save_freq == 'improvement' and eval_freq <= 0:
+        raise ValueError("Cannot set save_freq to 'improvement' and eval_freq < 0")
+
+    num_trainable_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    logger.info("***** Running training *****")
+    logger.info("  Num examples = %d", len(test_dataset))
+    logger.info("  Batch size = %d", batch_size)
+    logger.info("  Num parameters = %d", num_trainable_parameters)
+
+    utils.barrier_if_distributed()
+    CG_mQTL_predict(test_loader, runner, output_dir, is_master, split)
+
 
 def run_motif(model_type: str,
               task: str,
@@ -1196,7 +1557,7 @@ def run_motif(model_type: str,
     utils.barrier_if_distributed()
     utils.setup_logging(local_rank, save_path, log_level)
     utils.set_random_seeds(seed, n_gpu)
-    test_dataset = utils.setup_dataset(task, data_dir, "chr22", tokenizer)#
+    test_dataset = utils.setup_dataset(task, data_dir, split, tokenizer)#
     test_loader = utils.setup_loader(
         test_dataset, batch_size, local_rank, n_gpu, 1, num_workers)
 
@@ -1250,5 +1611,7 @@ def run_motif(model_type: str,
     logger.info("  Num parameters = %d", num_trainable_parameters)
 
     utils.barrier_if_distributed()
-    run_DNA_attention(test_loader, runner, output_dir, is_master, split)
-    #run_DNA_motif(test_loader, runner, output_dir, is_master, split)
+    #run_DNA_attention(test_loader, runner, output_dir, is_master, split)
+    #run_motif_activation(test_loader, runner, output_dir, is_master, split)
+    #run_reference_motif(test_loader, runner, output_dir, is_master, split)
+    run_variation_motif(test_loader, runner, output_dir, is_master, split)

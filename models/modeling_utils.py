@@ -1,8 +1,19 @@
 # coding=utf-8
 # Copyright 2018 The Google AI Language Team Authors and The HuggingFace Inc. team.
 # Copyright (c) 2018, NVIDIA CORPORATION.  All rights reserved.
-# Modified by Jiyun Zhou
+# Modified by Roshan Rao
 #
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 """PyTorch Protein models."""
 from __future__ import (absolute_import, division, print_function,
                         unicode_literals)
@@ -688,7 +699,8 @@ def Correlation(logits, labels, ignore_index: int = -100):
         actual_mean = torch.mean(targets)
         actual_std = torch.std(targets)
         cov = torch.mean(torch.mul(predictions-pred_mean,targets-actual_mean))
-        correlation = cov / (pred_std * actual_std)
+        if actual_std ==0 or pred_std == 0: correlation = 0
+        else: correlation = cov / (pred_std * actual_std)
         return correlation
 
 
@@ -883,6 +895,38 @@ class MLMHead(nn.Module):
         return outputs
 
 
+class SNPPredictionHead(nn.Module):
+    def __init__(self,
+                 hidden_size: int,
+                 task_size: int,
+                 hidden_act: typing.Union[str, typing.Callable] = 'gelu',
+                 layer_norm_eps: float = 1e-12,
+                 ignore_index: int = -100):
+        super().__init__()
+        self.task_size = task_size
+        self._ignore_index = ignore_index
+        self.classifier = SimpleMLP(128, 128, 1, 0.1)
+
+    def forward(self, hidden_states, targets=None):
+        hidden_states = self.classifier(hidden_states)
+        hidden_states = torch.squeeze(hidden_states,-1)
+        outputs = (hidden_states,)
+        if targets is not None:
+            targets = targets.to(hidden_states.dtype)
+            targets = torch.squeeze(targets, -1)
+            loss_fct = nn.MSELoss()
+            masked_lm_loss = loss_fct(hidden_states, targets)
+
+            targets = targets
+            logits = hidden_states
+            metrics = {"Accuracy": accuracy(logits, targets),
+                       "Sensitivity": sensitivity(logits, targets),
+                       "Specificity": specificity(logits, targets)}
+            loss_and_metrics = (masked_lm_loss, metrics)
+            outputs = (loss_and_metrics,) + outputs
+        return outputs  # (loss), prediction_scores
+
+
 class ValuePredictionHead(nn.Module):
     def __init__(self,
                  hidden_size: int,
@@ -894,6 +938,7 @@ class ValuePredictionHead(nn.Module):
         self.task_size = task_size
         self._ignore_index = ignore_index
         self.classifier = SimpleMLP(hidden_size*2, 512, 1, 0.1)
+        #self.classifier = SimpleMLP(hidden_size, hidden_size, 1, 0.1)
 
     def forward(self, hidden_states, feature=None, targets=None):
         if feature != None: hidden_states = torch.cat((hidden_states, feature), 1)
@@ -930,7 +975,68 @@ class MultiValuePredictionHead(nn.Module):
         super().__init__()
         self.task_size = task_size
         self._ignore_index = ignore_index
-        self.classifier = SimpleMLP(hidden_size, 512, task_size, 0.1)
+        self.classifier = SimpleMLP(hidden_size*2, hidden_size*10, task_size, 0.1)
+
+    def forward(self, hidden_states, feature=None, targets=None):
+        if feature != None: hidden_states = torch.cat((hidden_states, feature), 1)
+        hidden_states = self.classifier(hidden_states)
+        hidden_states = torch.squeeze(hidden_states, -1)
+        outputs = (hidden_states,)
+        if targets is not None:
+            targets = torch.squeeze(targets, -1)
+            valid_mask = (targets >= 0)
+            loss_fct = nn.MSELoss()
+            targets = targets[valid_mask]
+            logits = hidden_states[valid_mask]
+            masked_lm_loss = loss_fct(logits, targets)
+
+            metrics = {'Pearson': Correlation(logits, targets)}
+            loss_and_metrics = (masked_lm_loss, metrics)
+            outputs = (loss_and_metrics,) + outputs
+        return outputs
+
+
+class MultiMethylPredictionHead(nn.Module):
+    def __init__(self,
+                 hidden_size: int,
+                 task_size: int,
+                 hidden_act: typing.Union[str, typing.Callable] = 'gelu',
+                 layer_norm_eps: float = 1e-12,
+                 ignore_index: int = -100):
+        super().__init__()
+        self.task_size = task_size
+        self._ignore_index = ignore_index
+        self.classifier = SimpleMLP(hidden_size*2, hidden_size*2, task_size, 0.1)
+
+    def forward(self, hidden_states, feature=None, targets=None):
+        if feature != None: hidden_states = torch.cat((hidden_states, feature), 1)
+        hidden_states = self.classifier(hidden_states)
+        hidden_states = torch.squeeze(hidden_states,-1)
+        outputs = (hidden_states,)
+        if targets is not None:
+            valid_mask = (targets >= 0)
+            loss_fct = nn.MSELoss()
+            targets = targets[valid_mask]
+            logits = hidden_states[valid_mask]
+            masked_lm_loss = loss_fct(logits, targets)
+
+            metrics = {'Pearson': Correlation(logits, targets)}
+            loss_and_metrics = (masked_lm_loss, metrics)
+            outputs = (loss_and_metrics,) + outputs
+        return outputs
+
+
+class CTValuePredictionHead(nn.Module):
+    def __init__(self,
+                 hidden_size: int,
+                 task_size: int,
+                 hidden_act: typing.Union[str, typing.Callable] = 'gelu',
+                 layer_norm_eps: float = 1e-12,
+                 ignore_index: int = -100):
+        super().__init__()
+        self.task_size = task_size
+        self._ignore_index = ignore_index
+        self.classifier = SimpleMLP(hidden_size*2, hidden_size*2, task_size, 0.1)
 
     def forward(self, hidden_states, feature=None, targets=None):
         if feature != None: hidden_states = torch.cat((hidden_states, feature), 1)
@@ -942,15 +1048,10 @@ class MultiValuePredictionHead(nn.Module):
             loss_fct = nn.MSELoss(reduce=False)
             targets = targets[valid_mask]
             logits = hidden_states[valid_mask]
-
-            positive_weights = (targets == 1) * 1
-            negative_weights = (targets == 0) * 1
-            weights = positive_weights + negative_weights
+            weights = targets
             masked_lm_loss = torch.mean(loss_fct(logits, targets) * weights)
 
-            metrics = {'Accuracy': accuracy(logits, targets), 
-                       "Sensitivity": sensitivity(logits, targets), 
-                       "Specificity": specificity(logits, targets)}
+            metrics = {'Pearson': Correlation(logits, targets)}
             loss_and_metrics = (masked_lm_loss, metrics)
             outputs = (loss_and_metrics,) + outputs
         return outputs
